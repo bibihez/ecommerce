@@ -1,0 +1,515 @@
+{
+  "nodes": [
+    {
+      "parameters": {
+        "url": "https://nominatim.openstreetmap.org/search",
+        "sendQuery": true,
+        "specifyQuery": "json",
+        "jsonQuery": "={\n  \"street\": \"{{ $json.raw_address }}\",\n  \"city\": \"{{ $json.commune_name }}\",\n  \"postalcode\": \"{{ $json.zip }}\",\n  \"country\": \"Belgium\",\n  \"format\": \"jsonv2\",\n  \"limit\": \"1\"\n}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "MH-IMMO-RU-Generator/1.0"
+            }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {}
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "name": "Geocode Address",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        48,
+        368
+      ],
+      "id": "f41c4d4c-25b3-499e-aa0f-74645ab72925",
+      "alwaysOutputData": false
+    },
+    {
+      "parameters": {
+        "url": "https://ccff02.minfin.fgov.be/geoservices/arcgis/services/WMS/Cadastral_LayersWFS/MapServer/WFSServer",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "service",
+              "value": "WFS"
+            },
+            {
+              "name": "version",
+              "value": "2.0.0"
+            },
+            {
+              "name": "request",
+              "value": "GetFeature"
+            },
+            {
+              "name": "typeName",
+              "value": "CL:Cadastral_parcel"
+            },
+            {
+              "name": "outputFormat",
+              "value": "GEOJSON"
+            },
+            {
+              "name": "count",
+              "value": "1"
+            },
+            {
+              "name": "bbox",
+              "value": "={{ parseFloat($json.lat) - 0.00005 }},{{ parseFloat($json.lon) - 0.00005 }},{{ parseFloat($json.lat) + 0.00005 }},{{ parseFloat($json.lon) + 0.00005 }},EPSG:4326"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "WFS Parcel Lookup",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        272,
+        368
+      ],
+      "id": "0645d429-9b37-4cb6-9c6c-9cbad0130ac5",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// ============================================\n// PARSE CaPaKey FROM WFS RESPONSE\n// ============================================\n\nconst communeData = $('Commune Router1').item.json;\nconst wfsResponse = $input.item.json;\n\nlet cadastre_found = false;\nlet numero_cadastre = 'N/A - À compléter manuellement';\nlet division = 'N/A';\nlet section = 'N/A';\nlet parcelle = 'N/A';\nlet capakey = null;\n\n// Check if WFS returned valid data\nif (wfsResponse && wfsResponse.features && wfsResponse.features.length > 0) {\n  const feature = wfsResponse.features[0];\n  capakey = feature.properties?.CaPaKey;\n  \n  if (capakey) {\n    cadastre_found = true;\n    \n    // Parse CaPaKey: 21013B0029/00A005\n    // Pattern: NNNNNSPPPP/BBEPPP\n    const match = capakey.match(/^(\\d{5})([A-Z])(\\d{4})\\/(\\d{2})([A-Z0-9]?)(\\d{3})$/);\n    \n    if (match) {\n      const [, municipalityCode, sec, radical, bis, exponent, power] = match;\n      section = sec;\n      // Format as human readable: B29a5\n      parcelle = `${sec}${parseInt(radical)}${exponent.toLowerCase()}${parseInt(power)}`;\n      numero_cadastre = parcelle;\n      division = communeData.commune_name || municipalityCode;\n    } else {\n      numero_cadastre = capakey; // Use raw if parsing fails\n    }\n  }\n}\n\nreturn {\n  json: {\n    ...communeData,\n    numero_cadastre: numero_cadastre,\n    division: division,\n    section: section,\n    parcelle: parcelle,\n    capakey: capakey,\n    cadastre_found: cadastre_found,\n    cadastre_manual: !cadastre_found\n  }\n};"
+      },
+      "name": "Parse CaPaKey",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        496,
+        368
+      ],
+      "id": "116a84a8-1faa-4e81-be4d-5fc6cb053fb4"
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "ru-request",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [
+        -1040,
+        368
+      ],
+      "id": "dfa1f254-6612-4e95-862d-2092cf13656b",
+      "webhookId": "6fb9d59a-4413-4c30-8608-065dd856c92a"
+    },
+    {
+      "parameters": {
+        "jsCode": "// ============================================\n// VALIDATE & PARSE INPUT\n// ============================================\n\nconst body = $input.item.json.body || $input.item.json;\n\n// Required field validation\nif (!body.address || !body.zip) {\n  throw new Error('MISSING_REQUIRED: address and zip are mandatory');\n}\n\n// Normalize ZIP to string\nconst zip = String(body.zip).trim();\n\n// Validate ZIP is Brussels (1000-1210)\nconst zipNum = parseInt(zip);\nif (zipNum < 1000 || zipNum > 1210) {\n  throw new Error('INVALID_ZIP: Must be Brussels region (1000-1210)');\n}\n\n// Extract house number from address (first number found)\nconst houseNumberMatch = body.address.match(/(\\d+)/);\nconst houseNumber = houseNumberMatch ? houseNumberMatch[1] : '';\n\n// Extract street name - remove house number and clean up\nlet streetName = body.address\n  .replace(/,.*$/, '')           // Remove everything after comma\n  .replace(/\\d+[A-Za-z]?/g, '')  // Remove numbers (including 15A, 23B etc)\n  .replace(/^(rue|avenue|boulevard|place|chaussée|square|av\\.|bd\\.|pl\\.)\\s*/i, '') // Remove prefix\n  .trim();\n\n// Generate request ID\nconst now = new Date();\nconst dateStr = now.toISOString().slice(0,10).replace(/-/g, '');\nconst randomSuffix = Math.floor(Math.random() * 10000).toString().padStart(4, '0');\nconst request_id = `RU-${dateStr}-${randomSuffix}`;\n\n// Format date for document (Belgian format)\nconst date = now.toLocaleDateString('fr-BE', { day: '2-digit', month: '2-digit', year: 'numeric' });\n\nreturn {\n  json: {\n    raw_address: body.address,\n    zip: zip,\n    house_number: houseNumber,\n    street_name_search: streetName,\n    owner: body.owner || body.owner_notes || 'Propriétaire (à compléter)',\n    request_id: request_id,\n    date: date,\n    demandeur_name: body.demandeur_name || 'Mehdi - MH IMMO',\n    demandeur_address: body.demandeur_address || '',\n    demandeur_email: body.demandeur_email || 'contact@mhimmo.be',\n    demandeur_phone: body.demandeur_phone || ''\n  }\n};"
+      },
+      "name": "Validate & Parse1",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -720,
+        368
+      ],
+      "id": "4029949b-44e6-4e8a-b7b9-75feb0507e48"
+    },
+    {
+      "parameters": {
+        "jsCode": "// ============================================\n// COMMUNE ROUTER - ALL 19 BRUSSELS COMMUNES\n// ============================================\n\nconst communes = [\n  { zip: \"1000\", name: \"Bruxelles-Ville\", email: \"urb.ru-si.275@brucity.be\", iban: \"BE40 0910 1141 0663\", price: 102.50, ref_mask: \"RU {{address}}\", address: \"Boulevard Anspach 6, 1000 Bruxelles\", phone: \"02 279 22 11\" },\n  { zip: \"1030\", name: \"Schaerbeek\", email: \"RU@1030.BE\", iban: \"BE06 0961 2578 0022\", price: 102.50, ref_mask: \"RU {{address}}\", address: \"Place Colignon, 1030 Schaerbeek\", phone: \"02 244 75 11\" },\n  { zip: \"1040\", name: \"Etterbeek\", email: \"urbanisme@etterbeek.brussels\", iban: \"BE54 0910 0014 2697\", price: 98.40, ref_mask: \"{{address}}\", address: \"Avenue d'Auderghem 113, 1040 Etterbeek\", phone: \"02 627 21 11\" },\n  { zip: \"1050\", name: \"Ixelles\", email: \"ru@ixelles.brussels\", iban: \"BE66 0960 1237 9443\", price: 102.50, ref_mask: \"RU/{{address}}\", address: \"Chaussée d'Ixelles 168, 1050 Ixelles\", phone: \"02 515 61 11\" },\n  { zip: \"1060\", name: \"Saint-Gilles\", email: \"ru@stgilles.brussels\", iban: \"BE05 0910 1654 3175\", price: 102.50, ref_mask: \"RU + {{address}}\", address: \"Place Maurice Van Meenen 39, 1060 Saint-Gilles\", phone: \"02 536 02 11\" },\n  { zip: \"1070\", name: \"Anderlecht\", email: \"urbanisme@anderlecht.brussels\", iban: \"BE71 0910 0014 2090\", price: 102.50, ref_mask: \"RU {{address}}\", address: \"Place du Conseil 1, 1070 Anderlecht\", phone: \"02 558 08 00\" },\n  { zip: \"1080\", name: \"Molenbeek-Saint-Jean\", email: \"urbanisme@molenbeek.irisnet.be\", iban: \"BE41 0013 8879 8510\", price: 102.50, ref_mask: \"RU – {{address}}\", address: \"Rue du Comte de Flandre 20, 1080 Molenbeek-Saint-Jean\", phone: \"02 412 36 11\" },\n  { zip: \"1081\", name: \"Koekelberg\", email: \"urbanisme@koekelberg.brussels\", iban: \"BE89 0910 0014 3408\", price: 102.50, ref_mask: \"RU {{address}}\", address: \"Place Henri Vanhuffel 6, 1081 Koekelberg\", phone: \"02 412 14 11\" },\n  { zip: \"1082\", name: \"Berchem-Sainte-Agathe\", email: \"urbanisme@berchem.brussels\", iban: \"BE19 3101 7840 4712\", price: 102.50, ref_mask: \"RU/{{address}}\", address: \"Avenue du Roi Albert 33, 1082 Berchem-Sainte-Agathe\", phone: \"02 464 04 11\" },\n  { zip: \"1083\", name: \"Ganshoren\", email: \"urbanisme@ganshoren.brussels\", iban: \"BE09 0960 0014 9157\", price: 102.50, ref_mask: \"RU + {{address}}\", address: \"Avenue Charles-Quint 140, 1083 Ganshoren\", phone: \"02 464 05 11\" },\n  { zip: \"1090\", name: \"Jette\", email: \"ru@jette.brussels\", iban: \"BE30 0910 1940 7911\", price: 102.50, ref_mask: \"RU {{address}}\", address: \"Chaussée de Wemmel 100, 1090 Jette\", phone: \"02 423 12 11\" },\n  { zip: \"1140\", name: \"Evere\", email: \"si-ru@evere.brussels\", iban: \"BE74 0910 0014 3307\", price: 102.50, ref_mask: \"si-ru « {{address}} »\", address: \"Square Hoedemaekers, 1140 Evere\", phone: \"02 247 62 11\" },\n  { zip: \"1150\", name: \"Woluwe-Saint-Pierre\", email: \"RU@woluwe1150.be\", iban: \"BE75 0910 2119 6751\", price: 102.50, ref_mask: \"RU {{address}}\", address: \"Avenue Charles Thielemans 93, 1150 Woluwe-Saint-Pierre\", phone: \"02 773 05 11\" },\n  { zip: \"1160\", name: \"Auderghem\", email: \"urbanisme@auderghem.brussels\", iban: \"BE82 0910 0014 2494\", price: 102.50, ref_mask: \"RU {{address}}\", address: \"Rue Emile Idiers 12, 1160 Auderghem\", phone: \"02 676 48 11\" },\n  { zip: \"1170\", name: \"Watermael-Boitsfort\", email: \"urbanisme@watermael-boitsfort.brussels\", iban: \"BE79 0910 0019 4433\", price: 102.50, ref_mask: \"RU {{address}}\", address: \"Place Antoine Gilson 1, 1170 Watermael-Boitsfort\", phone: \"02 674 74 11\" },\n  { zip: \"1180\", name: \"Uccle\", email: \"urbanisme@uccle.brussels\", iban: \"BE65 0013 9514 1296\", price: 102.50, ref_mask: \"{{address}}/RU\", address: \"Place Jean Vander Elst 29, 1180 Uccle\", phone: \"02 348 65 11\" },\n  { zip: \"1190\", name: \"Forest\", email: \"urbanisme@forest.brussels\", iban: \"BE23 0910 0014 2898\", price: 102.50, ref_mask: \"RU {{address}}\", address: \"Rue du Curé 2, 1190 Forest\", phone: \"02 370 22 11\" },\n  { zip: \"1200\", name: \"Woluwe-Saint-Lambert\", email: \"ru.si@woluwe1200.be\", iban: \"BE18 0910 1654 2165\", price: 102.50, ref_mask: \"RU {{address}}\", address: \"Avenue Paul Hymans 2, 1200 Woluwe-Saint-Lambert\", phone: \"02 774 21 11\" },\n  { zip: \"1210\", name: \"Saint-Josse-ten-Noode\", email: \"urbanisme@sjtn.brussels\", iban: \"BE09 0910 1168 1657\", price: 102.50, ref_mask: \"RU/{{address}}\", address: \"Avenue de l'Astronomie 13, 1210 Saint-Josse-ten-Noode\", phone: \"02 220 26 11\" }\n];\n\nconst input = $input.item.json;\nconst zip = String(input.zip).trim();\nconst match = communes.find(c => c.zip === zip);\n\nif (!match) {\n  throw new Error(`ZIP ${zip} not found. Supported: 1000, 1030, 1040, 1050, 1060, 1070, 1080, 1081, 1082, 1083, 1090, 1140, 1150, 1160, 1170, 1180, 1190, 1200, 1210`);\n}\n\n// Build full address\nconst full_address = `${input.raw_address}, ${zip} ${match.name}`;\n\n// Payment reference with address substitution\nconst payment_ref = match.ref_mask.replace('{{address}}', input.raw_address);\n\nreturn {\n  json: {\n    ...input,\n    full_address: full_address,\n    commune_name: match.name,\n    commune_email: match.email,\n    commune_address: match.address,\n    commune_phone: match.phone,\n    payment_iban: match.iban,\n    payment_iban_clean: match.iban.replace(/\\s/g, ''),\n    payment_amount: match.price,\n    payment_ref: payment_ref\n  }\n};"
+      },
+      "name": "Commune Router1",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -176,
+        368
+      ],
+      "id": "02b5a5ff-1242-4289-8e18-65f878fd1dbc"
+    },
+    {
+      "parameters": {
+        "operation": "copy",
+        "fileId": {
+          "__rl": true,
+          "value": "1uMM8Bja4eIvWMePrtO3qSMhx8h_BSqU6hXGtCpPOheE",
+          "mode": "list",
+          "cachedResultName": "RU_Master_Template",
+          "cachedResultUrl": "https://docs.google.com/document/d/1uMM8Bja4eIvWMePrtO3qSMhx8h_BSqU6hXGtCpPOheE/edit?usp=drivesdk"
+        },
+        "name": "={{ $json.request_id }}_RU_Demande",
+        "options": {}
+      },
+      "name": "Copy Template1",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        720,
+        368
+      ],
+      "id": "ab2fa8c3-076a-46cc-8f3f-74fb65e0a5d4",
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "k4HrRvpWlmNdWFFy",
+          "name": "Google Drive account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "documentURL": "={{ $json.id }}",
+        "actionsUi": {
+          "actionFields": [
+            {
+              "action": "replaceAll",
+              "text": "{{PROPERTY_ADDRESS}}",
+              "replaceText": "={{ $('Parse CaPaKey').item.json.full_address }}"
+            },
+            {
+              "action": "replaceAll",
+              "text": "{{COMMUNE_NAME}}",
+              "replaceText": "={{ $('Parse CaPaKey').item.json.commune_name }}"
+            },
+            {
+              "action": "replaceAll",
+              "text": "{{COMMUNE_ADDRESS}}",
+              "replaceText": "={{ $('Parse CaPaKey').item.json.commune_address }}"
+            },
+            {
+              "action": "replaceAll",
+              "text": "{{COMMUNE_EMAIL}}",
+              "replaceText": "={{ $('Parse CaPaKey').item.json.commune_email }}"
+            },
+            {
+              "action": "replaceAll",
+              "text": "{{COMMUNE_PHONE}}",
+              "replaceText": "={{ $('Parse CaPaKey').item.json.commune_phone }}"
+            },
+            {
+              "action": "replaceAll",
+              "text": "{{REQUEST_ID}}",
+              "replaceText": "={{ $('Parse CaPaKey').item.json.request_id }}"
+            },
+            {
+              "action": "replaceAll",
+              "text": "{{DIVISION}}",
+              "replaceText": "={{ $('Parse CaPaKey').item.json.division }}"
+            },
+            {
+              "action": "replaceAll",
+              "text": "{{SECTION}}",
+              "replaceText": "={{ $('Parse CaPaKey').item.json.section }}"
+            },
+            {
+              "action": "replaceAll",
+              "text": "{{PARCELLE}}",
+              "replaceText": "={{ $('Parse CaPaKey').item.json.parcelle }}"
+            },
+            {
+              "action": "replaceAll",
+              "text": "{{OWNER_INFO}}",
+              "replaceText": "={{ $('Parse CaPaKey').item.json.owner }}"
+            },
+            {
+              "action": "replaceAll",
+              "text": "{{AMOUNT}}",
+              "replaceText": "={{ $('Parse CaPaKey').item.json.payment_amount.toFixed(2).replace('.', ',') }}€"
+            },
+            {
+              "action": "replaceAll",
+              "text": "{{IBAN}}",
+              "replaceText": "={{ $('Parse CaPaKey').item.json.payment_iban }}"
+            },
+            {
+              "action": "replaceAll",
+              "text": "{{PAYMENT_REFERENCE}}",
+              "replaceText": "={{ $('Parse CaPaKey').item.json.payment_ref }}"
+            },
+            {
+              "action": "replaceAll",
+              "text": "{{DEMANDEUR_NAME}}",
+              "replaceText": "={{ $('Parse CaPaKey').item.json.demandeur_name }}"
+            },
+            {
+              "action": "replaceAll",
+              "text": "{{DEMANDEUR_ADDRESS}}",
+              "replaceText": "={{ $('Parse CaPaKey').item.json.demandeur_address }}"
+            },
+            {
+              "action": "replaceAll",
+              "text": "{{DEMANDEUR_EMAIL}}",
+              "replaceText": "={{ $('Parse CaPaKey').item.json.demandeur_email }}"
+            },
+            {
+              "action": "replaceAll",
+              "text": "{{DEMANDEUR_PHONE}}",
+              "replaceText": "={{ $('Parse CaPaKey').item.json.demandeur_phone }}"
+            },
+            {
+              "action": "replaceAll",
+              "text": "{{DATE}}",
+              "replaceText": "={{ $('Parse CaPaKey').item.json.date }}"
+            },
+            {
+              "action": "replaceAll",
+              "text": "{{SIGNATURE_IMAGE}}",
+              "replaceText": "[Signature]"
+            }
+          ]
+        }
+      },
+      "name": "Fill Document1",
+      "type": "n8n-nodes-base.googleDocs",
+      "typeVersion": 2,
+      "position": [
+        944,
+        368
+      ],
+      "id": "3101555f-e92c-4e54-980e-ffcd778e1667",
+      "credentials": {
+        "googleDocsOAuth2Api": {
+          "id": "6e4t3XnFgxOVYF5k",
+          "name": "Google Docs account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "download",
+        "fileId": {
+          "__rl": true,
+          "value": "={{ $('Copy Template1').item.json.id }}",
+          "mode": "id"
+        },
+        "options": {
+          "googleFileConversion": {
+            "conversion": {
+              "docsToFormat": "application/pdf"
+            }
+          }
+        }
+      },
+      "name": "Export PDF",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        1168,
+        368
+      ],
+      "id": "09a172b4-592a-480f-9ee8-3156814e5e28",
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "k4HrRvpWlmNdWFFy",
+          "name": "Google Drive account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const mergeData = $('Parse CaPaKey').item.json;\nconst copyResult = $('Copy Template1').item.json;\n\nconst downloadUrl = `https://docs.google.com/document/d/${copyResult.id}/export?format=pdf`;\n\nconst emailBody = `Madame, Monsieur,\n\nVeuillez trouver ci-joint ma demande de renseignements urbanistiques concernant le bien situé:\n${mergeData.full_address}\n\nRéférence cadastrale: ${mergeData.numero_cadastre}\n\nLe paiement de ${mergeData.payment_amount.toFixed(2).replace('.', ',')}€ a été effectué avec la communication:\n${mergeData.payment_ref}\n\nDocuments joints:\n- Formulaire de demande complété et signé\n- Preuve de paiement\n- Copie du mandat\n\nJe reste à votre disposition pour tout complément d'information.\n\nCordialement,\n${mergeData.demandeur_name}\n${mergeData.demandeur_email}\n${mergeData.demandeur_phone}`;\n\nreturn {\n  json: {\n    success: true,\n    request_id: mergeData.request_id,\n    \n    pdf: {\n      download_url: downloadUrl,\n      filename: `${mergeData.request_id}_RU_Demande.pdf`\n    },\n    \n    document: {\n      google_doc_id: copyResult.id,\n      google_doc_url: `https://docs.google.com/document/d/${copyResult.id}/edit`,\n      name: copyResult.name\n    },\n    \n    property: {\n      address: mergeData.full_address,\n      cadastre: mergeData.numero_cadastre,\n      cadastre_found: mergeData.cadastre_found\n    },\n    \n    payment: {\n      amount: mergeData.payment_amount,\n      amount_formatted: `${mergeData.payment_amount.toFixed(2).replace('.', ',')}€`,\n      iban: mergeData.payment_iban,\n      reference: mergeData.payment_ref\n    },\n    \n    commune: {\n      name: mergeData.commune_name,\n      email: mergeData.commune_email\n    },\n    \n    email_draft: {\n      to: mergeData.commune_email,\n      subject: `Demande de Renseignements Urbanistiques - ${mergeData.raw_address}, ${mergeData.zip} ${mergeData.commune_name}`,\n      body: emailBody\n    },\n    \n    warnings: mergeData.cadastre_manual ? ['Cadastre non trouvé automatiquement - à compléter manuellement'] : []\n  }\n};"
+      },
+      "name": "Encode PDF & Format Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1392,
+        368
+      ],
+      "id": "a7d7ee20-7521-46d7-a84f-18f0305f4b28"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json) }}",
+        "options": {}
+      },
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1616,
+        368
+      ],
+      "id": "63e91e33-6726-42fd-b48a-fb5c09f700cb"
+    }
+  ],
+  "connections": {
+    "Geocode Address": {
+      "main": [
+        [
+          {
+            "node": "WFS Parcel Lookup",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "WFS Parcel Lookup": {
+      "main": [
+        [
+          {
+            "node": "Parse CaPaKey",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse CaPaKey": {
+      "main": [
+        [
+          {
+            "node": "Copy Template1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Validate & Parse1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate & Parse1": {
+      "main": [
+        [
+          {
+            "node": "Commune Router1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Commune Router1": {
+      "main": [
+        [
+          {
+            "node": "Geocode Address",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Copy Template1": {
+      "main": [
+        [
+          {
+            "node": "Fill Document1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fill Document1": {
+      "main": [
+        [
+          {
+            "node": "Export PDF",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Export PDF": {
+      "main": [
+        [
+          {
+            "node": "Encode PDF & Format Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Encode PDF & Format Response": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {
+    "Webhook": [
+      {
+        "headers": {
+          "host": "bibihez.app.n8n.cloud",
+          "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36",
+          "content-length": "105",
+          "accept": "*/*",
+          "accept-encoding": "gzip, br",
+          "accept-language": "fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7",
+          "cdn-loop": "cloudflare; loops=1; subreqs=1",
+          "cf-connecting-ip": "2a02:1811:bc26:a200:c172:c1dc:b406:4c09",
+          "cf-ew-via": "15",
+          "cf-ipcountry": "BE",
+          "cf-ray": "9b18b69994079ffe-AMS",
+          "cf-visitor": "{\"scheme\":\"https\"}",
+          "cf-worker": "n8n.cloud",
+          "content-type": "application/json",
+          "origin": "https://brussels-property-dashboard-571011623349.us-west1.run.app",
+          "priority": "u=1, i",
+          "referer": "https://brussels-property-dashboard-571011623349.us-west1.run.app/",
+          "sec-ch-ua": "\"Google Chrome\";v=\"143\", \"Chromium\";v=\"143\", \"Not A(Brand\";v=\"24\"",
+          "sec-ch-ua-mobile": "?0",
+          "sec-ch-ua-platform": "\"macOS\"",
+          "sec-fetch-dest": "empty",
+          "sec-fetch-mode": "cors",
+          "sec-fetch-site": "cross-site",
+          "x-api-key": "mh_immo_secure_token_8823",
+          "x-forwarded-for": "2a02:1811:bc26:a200:c172:c1dc:b406:4c09, 172.70.47.64",
+          "x-forwarded-host": "bibihez.app.n8n.cloud",
+          "x-forwarded-port": "443",
+          "x-forwarded-proto": "https",
+          "x-forwarded-server": "traefik-prod-users-gwc-87-bcb9f59f7-mlcc7",
+          "x-is-trusted": "yes",
+          "x-real-ip": "2a02:1811:bc26:a200:c172:c1dc:b406:4c09"
+        },
+        "params": {},
+        "query": {},
+        "body": {
+          "address": "79, Avenue de la Toison d'Or, Saint-Gilles, Bruxelles-Capitale, 1060, Belgique",
+          "zip": "1060"
+        },
+        "webhookUrl": "https://bibihez.app.n8n.cloud/webhook/ru-request",
+        "executionMode": "production"
+      }
+    ]
+  },
+  "meta": {
+    "instanceId": "7933398d7b75e5ad48fa958f62e3720b23a205fb83bef624958357cdf984abd6"
+  }
+}
